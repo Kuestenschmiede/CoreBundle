@@ -41,6 +41,65 @@ class DcaHelper
     }
 
     /**
+     * Ermittelt den aktiven Datensatz aus dem DataContainer oder Widget bzw. lädt ihn aus der Datenbank.
+     * @param mixed $dc
+     * @return object|null
+     */
+    public static function getActiveRecord($dc)
+    {
+        if (is_object($dc)) {
+            if (isset($dc->activeRecord) && is_object($dc->activeRecord)) {
+                return $dc->activeRecord;
+            }
+
+            if (isset($dc->objDca) && is_object($dc->objDca) && isset($dc->objDca->activeRecord) && is_object($dc->objDca->activeRecord)) {
+                return $dc->objDca->activeRecord;
+            }
+        }
+
+        $id = null;
+        $table = null;
+
+        if (is_object($dc)) {
+            if (isset($dc->currentRecord) && $dc->currentRecord) {
+                $id = $dc->currentRecord;
+            } elseif (isset($dc->id) && $dc->id) {
+                $id = $dc->id;
+            } elseif (isset($dc->objDca) && is_object($dc->objDca) && isset($dc->objDca->id) && $dc->objDca->id) {
+                $id = $dc->objDca->id;
+            }
+
+            if (isset($dc->strTable) && $dc->strTable) {
+                $table = $dc->strTable;
+            } elseif (isset($dc->table) && $dc->table) {
+                $table = $dc->table;
+            } elseif (isset($dc->objDca) && is_object($dc->objDca) && isset($dc->objDca->table) && $dc->objDca->table) {
+                $table = $dc->objDca->table;
+            }
+        }
+
+        if (!$id) {
+            $id = Input::get('id');
+        }
+
+        if (!$table) {
+            $table = Input::get('table') ?: 'tl_c4g_import';
+        }
+
+        if ($id && $table) {
+            $db = Database::getInstance();
+            if ($db->tableExists($table)) {
+                $res = $db->prepare("SELECT * FROM " . $table . " WHERE id=?")->execute($id);
+                if ($res->numRows) {
+                    return $res;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /**
      * @param $dc
      * @return array
      */
@@ -48,7 +107,8 @@ class DcaHelper
     {
         $db = Database::getInstance();
         $tables = $db->listTables();
-        if ($dc->activeRecord->saveTlTables !== '1') {
+        $row = self::getActiveRecord($dc);
+        if ($row && $row->saveTlTables !== '1') {
             foreach ($tables as $key => $value) {
                 if (C4GUtils::startsWith($value, 'tl_') === true) {
                     unset($tables[$key]);
@@ -74,11 +134,12 @@ class DcaHelper
         if ($srcTable !== '') {
             $table = $srcTable;
         } else {
-            $table = $dc->activeRecord->srctable;
+            $row = self::getActiveRecord($dc);
+            $table = $row ? $row->srctable : null;
         }
         $db = Database::getInstance();
 
-        if ($table) {
+        if ($table && $db->tableExists($table)) {
             System::loadLanguageFile($table);
             $fields = $db->listFields($table);
 
