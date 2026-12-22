@@ -38,8 +38,8 @@ class C4GFileUpload
             System::loadLanguageFile('default');
             // xss cleanup
             $_FILES = Input::xssClean($_FILES);
+            $rootDir = System::getContainer()->getParameter('kernel.project_dir');
             $sServerName = Environment::get('serverName');
-            $sRequestUri = Environment::get('requestUri');
             $sHttps = Environment::get('https');
             $path = Environment::get('path');
             $sConfigUploadPath = Session::getInstance()->get('con4gisFileUploadPath');
@@ -52,11 +52,8 @@ class C4GFileUpload
                 $sUploadDir = '/' . $sConfigUploadPath;
             }
             // add subfolder
-            $sUploadDir = $sUploadDir . $sSubfolder;
-            // create if not exist
-            if (!is_dir(TL_ROOT . '/' . $sUploadDir)) {
-                mkdir(TL_ROOT . '/' . $sUploadDir, 0777, true);
-            }
+            $sUploadDir = trim($sUploadDir, '/') . '/' . $sSubfolder;
+            $sError = '';
             $sValidFileTypes = Session::getInstance()->get('c4g_forum_bbcodes_editor_uploadTypes');
             $sMaxFileSize = Session::getInstance()->get('c4g_forum_bbcodes_editor_maxFileSize');
             if (empty($sValidFileTypes)) {
@@ -75,7 +72,7 @@ class C4GFileUpload
                 'type' => explode(',', strtoupper($sValidFileTypes)),        // allowed extensions
             ];
             $sReturn = '';
-            $CKEditorFuncNum = Input::get('CKEditorFuncNum');
+            $CKEditorFuncNum = (int) Input::get('CKEditorFuncNum');
 
             if (!empty($_FILES['upload']) && empty($_FILES['uploadFile'])) {
                 $_FILES['uploadFile'] = $_FILES['upload'];
@@ -88,33 +85,49 @@ class C4GFileUpload
                 $sUploadDir = str_replace('web/', '', $sUploadDir);
                 $sUploadDir = str_replace('public/', '', $sUploadDir);
                 $sFileName = basename($_FILES['uploadFile']['name']);
-                $sUniqFileName = md5(uniqid('', true)) . '.' . $aInfo['extension'];
+                $sExtension = $aInfo['extension'] ?? '';
+                $sUniqFileName = bin2hex(random_bytes(16)) . '.' . $sExtension;
                 // get protocol and host name to send the absolute image path to CKEditor
                 $sProtocol = !empty($sHttps) ? 'https://' : 'http://';
-                $sSite = $sProtocol . $sServerName . $path . '/con4gis/api/deliver?file=';
-                // build file path
-                $sUploadpath = TL_ROOT . '/' . $sUploadDir . $sUniqFileName;       // full file path
-                $sExtension = pathinfo($_FILES['uploadFile']['name']);
-                $sType = $sExtension['extension'];       // gets extension
+                $sType = strtoupper($sExtension);
+                $sUploadDir = rtrim($sUploadDir, '/');
+                $sRelativePath = $sUploadDir . '/' . $sUniqFileName;
+                $sUploadpath = '';
                 // Checks if the file has allowed type, size, width and height (for images)
-                if (!in_array(strtoupper($sType), $aConfig['type'])) {
+                if (!preg_match('/\A[A-Z0-9]+\z/D', $sType) || !in_array($sType, $aConfig['type'], true)) {
                     $sError = sprintf($GLOBALS['TL_LANG']['MSC']['C4G_ERROR']['file_upload_invalid_extension'], $_FILES['uploadFile']['name']);
                 } elseif ($_FILES['uploadFile']['size'] > $aConfig['maxsize']) {
                     $sError = sprintf($GLOBALS['TL_LANG']['MSC']['C4G_ERROR']['file_upload_invalid_size'], ($sMaxFileSize / 1024));
                 }
-                $sFileHash = md5($sUniqFileName . $GLOBALS['TL_CONFIG']['encryptionKey'] . $sFileName);
+                $sEncryptionKey = $GLOBALS['TL_CONFIG']['encryptionKey'] ?? '';
+                if (!is_string($sEncryptionKey) || '' === $sEncryptionKey) {
+                    throw new \RuntimeException('The Contao encryption key is not configured.');
+                }
                 // If no errors, upload the image, else, output the errors
                 if ($sError == '') {
-                    if (move_uploaded_file($_FILES['uploadFile']['tmp_name'], $sUploadpath)) {
-                        $url = $sSite . $sUploadDir . $sFileName . '&u=' . $sUniqFileName . '&c=' . $sFileHash;
+                    try {
+                        $sUploadpath = C4GDeliverFileService::prepareUploadDirectory($rootDir, $sUploadDir);
+                    } catch (\Throwable $exception) {
+                        $sError = $GLOBALS['TL_LANG']['MSC']['C4G_ERROR']['file_upload_error'];
+                    }
+                }
+                if ($sError == '') {
+                    $sFileHash = C4GDeliverFileService::createSignature($sRelativePath, $sFileName, $sEncryptionKey);
+                    if (move_uploaded_file($_FILES['uploadFile']['tmp_name'], $sUploadpath . DIRECTORY_SEPARATOR . $sUniqFileName)) {
+                        $sSite = $sProtocol . $sServerName . rtrim($path, '/') . '/con4gis/api/deliver?';
+                        $url = $sSite . http_build_query([
+                            'file' => $sUploadDir . '/' . $sFileName,
+                            'u' => $sUniqFileName,
+                            'c' => $sFileHash,
+                        ], '', '&', PHP_QUERY_RFC3986);
                         $message = sprintf($GLOBALS['TL_LANG']['MSC']['C4G_ERROR']['file_upload_successful'], $sFileName, number_format($_FILES['uploadFile']['size'] / 1024, 3, '.', ''));
-                        $sReturn = "window.parent.CKEDITOR.tools.callFunction($CKEditorFuncNum, '$url', '$message')";
+                        $sReturn = 'window.parent.CKEDITOR.tools.callFunction(' . $CKEditorFuncNum . ', ' . json_encode($url, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) . ', ' . json_encode($message, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) . ')';
                     } else {
                         $message = $GLOBALS['TL_LANG']['MSC']['C4G_ERROR']['file_upload_error'];
-                        $sReturn = "window.parent.CKEDITOR.tools.callFunction($CKEditorFuncNum, '', '$message')";
+                        $sReturn = 'window.parent.CKEDITOR.tools.callFunction(' . $CKEditorFuncNum . ', "", ' . json_encode($message, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) . ')';
                     }
                 } else {
-                    $sReturn = "window.parent.CKEDITOR.tools.callFunction($CKEditorFuncNum, '', '$sError')";
+                    $sReturn = 'window.parent.CKEDITOR.tools.callFunction(' . $CKEditorFuncNum . ', "", ' . json_encode($sError, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) . ')';
                 }
             } else {
                 if (!empty($_FILES['uploadFile']['name'])) {
@@ -133,10 +146,11 @@ class C4GFileUpload
                 if (empty($message)) {
                     $message = $GLOBALS['TL_LANG']['MSC']['C4G_ERROR']['file_upload_error'];
                 }
-                $sReturn = "window.parent.CKEDITOR.tools.callFunction($CKEditorFuncNum, '', '$message')";
+                $sReturn = 'window.parent.CKEDITOR.tools.callFunction(' . $CKEditorFuncNum . ', "", ' . json_encode($message, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) . ')';
             }
-        } catch (Exception $e) {
-            $sReturn = "window.parent.CKEDITOR.tools.callFunction($CKEditorFuncNum, '', '" . $GLOBALS['TL_LANG']['MSC']['C4G_ERROR']['exception_' . $e->getCode()] . "')";
+        } catch (\Throwable $e) {
+            $message = $GLOBALS['TL_LANG']['MSC']['C4G_ERROR']['file_upload_error'];
+            $sReturn = 'window.parent.CKEDITOR.tools.callFunction(' . $CKEditorFuncNum . ', "", ' . json_encode($message, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) . ')';
         }
         $sReturn = "<script>$sReturn;</script>";
 
