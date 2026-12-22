@@ -13,12 +13,16 @@ namespace con4gis\CoreBundle\Controller;
 use con4gis\CoreBundle\Classes\C4GApiCache;
 use Contao\CoreBundle\Framework\ContaoFramework;
 use Contao\System;
-use Contao\Input;
+use con4gis\CoreBundle\Classes\C4GDeliverFileService;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\HttpFoundation\ResponseHeaderBag;
+use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
+use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
+use Contao\Input;
 
 
 class ApiController extends AbstractController
@@ -42,6 +46,10 @@ class ApiController extends AbstractController
 
         // Extract api endpoint
         $strApiEndpoint = array_shift($arrFragments);
+
+        if ('deliver' === $strApiEndpoint) {
+            throw new NotFoundHttpException();
+        }
 
         $blnUseCache = false;
         $blnOutputFromCache = false;
@@ -107,18 +115,45 @@ class ApiController extends AbstractController
         return $response;
     }
 
-    public function deliverAction(Request $request)
+    public function deliverAction(Request $request): Response
     {
-        $fileName = $request->query->get('file');
-        $uuid = $request->query->get('u');
-        $fileHash = $request->query->get('c');
-        $aInfo     = pathinfo($fileName);
-        $fileName = str_replace($aInfo['basename'], "", $fileName) . $uuid;
-        $rootDir = System::getContainer()->getParameter('kernel.project_dir');
-        if (file_exists($rootDir . '/' . $fileName)) {
-            $response = new BinaryFileResponse($rootDir . '/' . $fileName);
-            return $response;
+        if (!System::getContainer()->get('contao.security.token_checker')->hasFrontendUser()) {
+            throw new AccessDeniedHttpException();
         }
+
+        $query = $request->query->all();
+        $fileName = $query['file'] ?? null;
+        $uuid = $query['u'] ?? null;
+        $fileHash = $query['c'] ?? null;
+
+        if (!is_string($fileName) || !is_string($uuid) || !is_string($fileHash)) {
+            throw new NotFoundHttpException();
+        }
+
+        try {
+            $relativePath = C4GDeliverFileService::createStoredPath($fileName, $uuid);
+        } catch (\InvalidArgumentException $exception) {
+            throw new NotFoundHttpException();
+        }
+
+        $encryptionKey = $GLOBALS['TL_CONFIG']['encryptionKey'] ?? '';
+        if (!is_string($encryptionKey) || !C4GDeliverFileService::hasValidSignature($relativePath, basename($fileName), $fileHash, $encryptionKey)) {
+            throw new NotFoundHttpException();
+        }
+
+        $rootDir = System::getContainer()->getParameter('kernel.project_dir');
+        $safeFilePath = C4GDeliverFileService::resolveFile($rootDir, $relativePath);
+        if (null === $safeFilePath) {
+            throw new NotFoundHttpException();
+        }
+
+        $response = new BinaryFileResponse($safeFilePath);
+        $response->setPrivate();
+        $response->setMaxAge(0);
+        $response->headers->addCacheControlDirective('no-store');
+        $response->setContentDisposition(ResponseHeaderBag::DISPOSITION_ATTACHMENT, basename($fileName));
+
+        return $response;
     }
 
     protected function getFramgentsFromRoutingParam($strUrlFrament)

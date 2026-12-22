@@ -14,6 +14,7 @@ use con4gis\CoreBundle\Classes\Exception\C4GFileSizeException;
 use con4gis\CoreBundle\Classes\Exception\C4GGenericException;
 use con4gis\CoreBundle\Classes\Exception\C4GImageDimensionsException;
 use con4gis\CoreBundle\Classes\Exception\C4GInvalidFileFormatException;
+use con4gis\CoreBundle\Classes\C4GDeliverFileService;
 use con4gis\CoreBundle\Classes\Utility\C4GByteConverter;
 use con4gis\CoreBundle\Resources\contao\models\C4gSettingsModel;
 use Contao\CoreBundle\Framework\ContaoFramework;
@@ -33,6 +34,10 @@ class UploadController
     }
 
     public function imageUploadAction(Request $request) {
+        if (!$this->hasFrontendUser()) {
+            return new JsonResponse([], Response::HTTP_FORBIDDEN);
+        }
+
         $rootDir = System::getContainer()->getParameter('kernel.project_dir');
         if ($request->query->get('CKEditor')) {
             $type = 'ckeditor';
@@ -97,15 +102,9 @@ class UploadController
 
                     $subDirectory = date("Y-m-d");
                     $uploadDirectoryString = $uploadDirectoryString . "/" .$subDirectory;
-                    if (!is_dir($rootDir . "/" . $uploadDirectoryString)) {
-                        $success = mkdir($rootDir . "/" . $uploadDirectoryString, 0777, true);
-                        if (!$success) {
-                            throw new C4GGenericException();
-                        }
-                    }
                     $fileExtension = explode('/', $uploadedFile->getMimeType())[1];
                     $img_name   = md5(uniqid('', true)) . "." .$fileExtension;
-                    $uploadPath = $rootDir . '/' . $uploadDirectoryString;
+                    $uploadPath = C4GDeliverFileService::prepareUploadDirectory($rootDir, $uploadDirectoryString);
                     $newFile = $uploadedFile->move($uploadPath, $img_name);
                     $protocol = !empty($_SERVER['HTTPS']) ? 'https://' : 'http://';
                     $site     = $protocol . $_SERVER['SERVER_NAME'] . '/';
@@ -190,6 +189,10 @@ class UploadController
     }
 
     public function fileUploadAction(Request $request) {
+        if (!$this->hasFrontendUser()) {
+            return new JsonResponse([], Response::HTTP_FORBIDDEN);
+        }
+
         $rootDir = System::getContainer()->getParameter('kernel.project_dir');
         System::loadLanguageFile('con4giscoreupload');
 
@@ -245,12 +248,9 @@ class UploadController
 
                 $subDirectory = date("Y-m-d");
                 $uploadDirectoryString = $uploadDirectoryString . "/" .$subDirectory;
-                if (!is_dir($rootDir . "/" . $uploadDirectoryString)) {
-                    mkdir($rootDir . "/" . $uploadDirectoryString, 0777, true);
-                }
                 $fileExtension = explode('/', $uploadedFile->getMimeType())[1];
                 $fileName   = md5(uniqid('', true)) . "." .$fileExtension;
-                $uploadPath = $rootDir . '/' . $uploadDirectoryString;
+                $uploadPath = C4GDeliverFileService::prepareUploadDirectory($rootDir, $uploadDirectoryString);
                 $uploadedFile->move($uploadPath, $fileName);
                 $url = System::getContainer()->get('contao.insert_tag.parser')->replace('{{env::url}}') . "/" . $uploadDirectoryString . "/" . $fileName;
 
@@ -259,5 +259,10 @@ class UploadController
             }
         }
         return new JsonResponse([], Response::HTTP_BAD_REQUEST);
+    }
+
+    private function hasFrontendUser(): bool
+    {
+        return System::getContainer()->get('contao.security.token_checker')->hasFrontendUser();
     }
 }
